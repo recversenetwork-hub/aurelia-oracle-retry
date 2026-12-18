@@ -29,7 +29,13 @@ jobs:
           printf '%s\n' "$OCI_KEY" > ~/.oci/key.pem && chmod 600 ~/.oci/key.pem
           printf '[DEFAULT]\nuser=%s\nfingerprint=%s\ntenancy=%s\nregion=%s\nkey_file=%s\n' "$OCI_USER" "$OCI_FINGERPRINT" "$OCI_TENANCY" "$OCI_REGION" "$HOME/.oci/key.pem" > ~/.oci/config
           chmod 600 ~/.oci/config
+          set +e
           C="$OCI_TENANCY"
+          echo "== Checking Oracle login =="
+          if ! LOGIN=$(oci iam availability-domain list -c "$C" --query 'data[0].name' --raw-output 2>&1); then
+            echo "ORACLE LOGIN FAILED:"; echo "$LOGIN" | grep -vE "^\s*$" | tail -15; exit 1
+          fi
+          echo "Login OK ($LOGIN)"
           done_with() {
             IP=$(oci compute instance list-vnics --instance-id "$1" --query 'data[0]."public-ip"' --raw-output)
             gh issue create -R "$GITHUB_REPOSITORY" -t "GOT IT! Oracle server IP: $IP" -b "Server aurelia-voice is running. IP: $IP" || true
