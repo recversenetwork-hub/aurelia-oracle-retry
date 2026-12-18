@@ -57,7 +57,8 @@ jobs:
           fi
           SUB=$(oci network subnet list -c "$C" --vcn-id "$VCN" --query 'data[0].id' --raw-output)
           IMG=$(oci compute image list -c "$C" --operating-system "Canonical Ubuntu" --operating-system-version "24.04" --shape VM.Standard.A1.Flex --sort-by TIMECREATED --query 'data[0].id' --raw-output)
-          printf '%s\n' "$SSH_PUBKEY" > key.pub
+          echo "$SSH_PUBKEY" | tr -d '\r' | tr '\n' ' ' | grep -oE 'ssh-rsa [A-Za-z0-9+/]+={0,2}' | head -1 > key.pub
+          echo "SSH key length: $(wc -c < key.pub) (should be about 725)"
           OUT=$(oci compute instance launch -c "$C" --availability-domain "$AD" --shape VM.Standard.A1.Flex --shape-config '{"ocpus":2,"memoryInGBs":12}' --image-id "$IMG" --subnet-id "$SUB" --assign-public-ip true --display-name aurelia-voice --ssh-authorized-keys-file key.pub --query data.id --raw-output 2>&1)
           ID=$(echo "$OUT" | grep -o 'ocid1.instance[^ "]*' | head -1)
           if [ -n "$ID" ]; then
