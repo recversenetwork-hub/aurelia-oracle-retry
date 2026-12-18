@@ -65,4 +65,4 @@ jobs:
             done_with "$ID"
           fi
           echo "Still full, will try again in 5 minutes."
-          echo "$OUT" | grep -iv "capacity" | head -5 || true
+          echo "$OUT" | grep -E "\"(code|message)\"" | head -4 || true
