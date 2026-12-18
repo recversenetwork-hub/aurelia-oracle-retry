@@ -1,0 +1,62 @@
+name: oracle-retry
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions:
+  issues: write
+  actions: write
+concurrency:
+  group: oracle-retry
+jobs:
+  try:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OCI_USER: ${{ secrets.OCI_USER }}
+      OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+      OCI_TENANCY: ${{ secrets.OCI_TENANCY }}
+      OCI_REGION: ${{ secrets.OCI_REGION }}
+      OCI_KEY: ${{ secrets.OCI_KEY }}
+      SSH_PUBKEY: ${{ secrets.SSH_PUBKEY }}
+      GH_TOKEN: ${{ github.token }}
+      OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING: "True"
+    steps:
+      - name: Try to grab the free Oracle server
+        run: |
+          pip install -q oci-cli
+          mkdir -p ~/.oci
+          printf '%s\n' "$OCI_KEY" > ~/.oci/key.pem && chmod 600 ~/.oci/key.pem
+          printf '[DEFAULT]\nuser=%s\nfingerprint=%s\ntenancy=%s\nregion=%s\nkey_file=%s\n' "$OCI_USER" "$OCI_FINGERPRINT" "$OCI_TENANCY" "$OCI_REGION" "$HOME/.oci/key.pem" > ~/.oci/config
+          chmod 600 ~/.oci/config
+          C="$OCI_TENANCY"
+          done_with() {
+            IP=$(oci compute instance list-vnics --instance-id "$1" --query 'data[0]."public-ip"' --raw-output)
+            gh issue create -R "$GITHUB_REPOSITORY" -t "GOT IT! Oracle server IP: $IP" -b "Server aurelia-voice is running. IP: $IP" || true
+            gh workflow disable oracle-retry -R "$GITHUB_REPOSITORY" || true
+            echo "GOT IT! Server IP: $IP"; exit 0
+          }
+          HAVE=$(oci compute instance list -c "$C" --display-name aurelia-voice --lifecycle-state RUNNING --query 'data[0].id' --raw-output 2>/dev/null)
+          if [ -n "$HAVE" ] && [ "$HAVE" != "None" ]; then done_with "$HAVE"; fi
+          AD=$(oci iam availability-domain list -c "$C" --query 'data[0].name' --raw-output)
+          VCN=$(oci network vcn list -c "$C" --display-name aurelia-vcn --query 'data[0].id' --raw-output 2>/dev/null)
+          if [ -z "$VCN" ] || [ "$VCN" = "None" ]; then
+            VCN=$(oci network vcn create -c "$C" --cidr-blocks '["10.0.0.0/16"]' --display-name aurelia-vcn --wait-for-state AVAILABLE --query data.id --raw-output)
+            IGW=$(oci network internet-gateway create -c "$C" --vcn-id "$VCN" --is-enabled true --display-name aurelia-igw --wait-for-state AVAILABLE --query data.id --raw-output)
+            RT=$(oci network vcn get --vcn-id "$VCN" --query 'data."default-route-table-id"' --raw-output)
+            oci network route-table update --rt-id "$RT" --force --route-rules "[{\"destination\":\"0.0.0.0/0\",\"networkEntityId\":\"$IGW\"}]" >/dev/null
+            SL=$(oci network vcn get --vcn-id "$VCN" --query 'data."default-security-list-id"' --raw-output)
+            oci network security-list update --security-list-id "$SL" --force --egress-security-rules '[{"destination":"0.0.0.0/0","protocol":"all"}]' --ingress-security-rules '[{"source":"0.0.0.0/0","protocol":"6","tcpOptions":{"destinationPortRange":{"min":22,"max":22}}},{"source":"0.0.0.0/0","protocol":"17","udpOptions":{"destinationPortRange":{"min":7777,"max":7777}}},{"source":"0.0.0.0/0","protocol":"17","udpOptions":{"destinationPortRange":{"min":7800,"max":7800}}}]' >/dev/null
+            oci network subnet create -c "$C" --vcn-id "$VCN" --cidr-block 10.0.0.0/24 --display-name aurelia-subnet --wait-for-state AVAILABLE >/dev/null
+          fi
+          SUB=$(oci network subnet list -c "$C" --vcn-id "$VCN" --query 'data[0].id' --raw-output)
+          IMG=$(oci compute image list -c "$C" --operating-system "Canonical Ubuntu" --operating-system-version "24.04" --shape VM.Standard.A1.Flex --sort-by TIMECREATED --query 'data[0].id' --raw-output)
+          printf '%s\n' "$SSH_PUBKEY" > key.pub
+          OUT=$(oci compute instance launch -c "$C" --availability-domain "$AD" --shape VM.Standard.A1.Flex --shape-config '{"ocpus":2,"memoryInGBs":12}' --image-id "$IMG" --subnet-id "$SUB" --assign-public-ip true --display-name aurelia-voice --ssh-authorized-keys-file key.pub --query data.id --raw-output 2>&1)
+          ID=$(echo "$OUT" | grep -o 'ocid1.instance[^ "]*' | head -1)
+          if [ -n "$ID" ]; then
+            oci compute instance get --instance-id "$ID" --wait-for-state RUNNING >/dev/null
+            done_with "$ID"
+          fi
+          echo "Still full, will try again in 5 minutes."
+          echo "$OUT" | grep -iv "capacity" | head -5 || true
